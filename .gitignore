@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+db.sqlite3
+media/uploads/*
+media/outputs/*
+media/extracted/
+!media/uploads/.gitkeep
+!media/outputs/.gitkeep
+_preview*.png
+*_cleaned_test.pdf
+*.log
+.DS_Store
+
+# Third-party clone (github.com/microsoft/markitdown)
+markitdown/
+
+# Copyrighted exam papers and page screenshots
+/*.pdf
+media/debug/

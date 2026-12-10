@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Extracted questions</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; color: #1d2733; background: #f5f7fa; margin: 0; }
+    main { max-width: 860px; margin: 0 auto; padding: 24px; }
+    a { color: #1657b8; }
+    img { max-width: 100%; height: auto; }
+    .card { background: #fff; border: 1px solid #dce3eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
+    .card h2 { font-size: 1rem; margin: 0 0 8px; }
+    .warn { background: #fdf2f1; border: 1px solid #f0c0bb; border-radius: 10px; padding: 12px 16px; }
+    .pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>{{ data.questions|length }} question{{ data.questions|length|pluralize }}</h1>
+  <p><a href="{% url 'home' %}">Upload another PDF</a></p>
+  {% if data.missing %}
+    <p class="warn">Not found: question {{ data.missing|join:", " }}. Check the question before each one; it may contain both.</p>
+  {% endif %}
+  {% for q in data.questions %}
+  <section class="card">
+    <h2>Question {{ q.number }} · page {{ q.pages|join:", " }} ·
+      <a href="{% url 'extracted_file' job q.image %}" download="q{{ q.number }}.png">Download</a></h2>
+    <img src="{% url 'extracted_file' job q.image %}" alt="Question {{ q.number }}" loading="lazy">
+  </section>
+  {% endfor %}
+  <details class="card">
+    <summary>Check the borders on the original pages</summary>
+    <div class="pages">
+      {% for p in data.previews %}
+      <img src="{% url 'extracted_file' job p.image %}" alt="Page {{ p.page }}" loading="lazy">
+      {% endfor %}
+    </div>
+  </details>
+</main>
+</body>
+</html>
