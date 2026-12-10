@@ -2,13 +2,14 @@
 Cut an exam PDF into one image per whole question.
 
 The text layer of many papers is wrong (alpha stored as "a", matrix brackets as
-"e" and "o"), so nothing here outputs text: each question is a picture of the
-page. Text is only used to find question numbers and dotted answer lines.
+"e" and "o"), so each question is a picture of the page. Text is only used to find
+question numbers and dotted answer lines, and as a rough draft for the AI reader.
 
     from core.question_images import extract_questions
     extract_questions("cleaned.pdf", "out_folder")
 
-Output: questions/q01.png ..., preview/pNN.png (question borders), questions.json
+Output: questions/q01.png ..., preview/pNN.png (question borders), questions.json,
+and for core/question_text.py: strips/ (each question page by page), draft/ (PDF text)
 """
 
 from __future__ import annotations
@@ -91,6 +92,20 @@ def _answer_line(row: dict) -> tuple[float, float] | None:
     if any(b[0] - a[2] > 10 for a, b in zip(dots, dots[1:])):
         return None  # several separate blanks: part of the question's layout
     return dots[0][0], dots[-1][2]
+
+
+def _draft(rows: list[dict], y0: float, y1: float) -> str:
+    """The PDF's own (unreliable) text between two heights."""
+    lines = []
+    for r in rows:
+        if not y0 <= r["y"] <= y1 or _answer_line(r) or FURNITURE.fullmatch(r["text"]):
+            continue
+        line, right = "", None
+        for x, c, x1, _ in r["chars"]:
+            line += (" " if right is not None and x - right > 1 else "") + c
+            right = x1
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _page_image(page: fitz.Page, rows: list[dict]) -> np.ndarray:
@@ -202,18 +217,23 @@ def extract_questions(src: str | Path, out_dir: str | Path) -> dict:
             raise NoQuestionsFound(
                 "No question numbers found. Mark schemes and scanned PDFs are not supported."
             )
-        for sub in ("questions", "preview"):  # clear results of an earlier run
+        for sub in ("questions", "preview", "strips", "draft"):  # clear results of an earlier run
             shutil.rmtree(out_dir / sub, ignore_errors=True)
             (out_dir / sub).mkdir(parents=True)
 
         pad, gap = int(10 * SCALE), int(KEPT_GAP * SCALE)
         questions = []
         for n, parts in sorted(regions.items()):
-            strips = []
+            strips, draft = [], []
             for p, y0, y1 in parts:
                 im = images[p]
                 side = int(SIDE * SCALE)
                 strips.append(_squeeze(im[y0:y1, side : im.shape[1] - side]))
+                Image.fromarray(
+                    np.pad(strips[-1], ((pad, pad), (pad, pad), (0, 0)), constant_values=255)
+                ).save(out_dir / f"strips/q{n:02d}_s{len(strips):02d}.png")
+                draft.append(_draft(_rows(doc[p]), y0 / SCALE, y1 / SCALE))
+            (out_dir / f"draft/q{n:02d}.md").write_text("\n\n".join(draft), encoding="utf-8")
             width = max(s.shape[1] for s in strips)
             height = sum(len(s) for s in strips) + gap * (len(strips) - 1)
             sheet = np.full((height + 2 * pad, width + 2 * pad, 3), 255, np.uint8)

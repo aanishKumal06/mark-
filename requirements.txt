@@ -1,4 +1,6 @@
 Django>=5.0,<6
 PyMuPDF>=1.24
 numpy
+google-genai
+python-dotenv
 Pillow

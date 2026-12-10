@@ -19,3 +19,6 @@ markitdown/
 # Copyrighted exam papers and page screenshots
 /*.pdf
 media/debug/
+
+# Secrets
+.env

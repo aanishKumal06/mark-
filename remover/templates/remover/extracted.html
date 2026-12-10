@@ -1,17 +1,32 @@
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Extracted questions</title>
+  <link rel="stylesheet" href="{% static 'katex/katex.min.css' %}">
   <style>
     body { font: 16px/1.5 system-ui, sans-serif; color: #1d2733; background: #f5f7fa; margin: 0; }
-    main { max-width: 860px; margin: 0 auto; padding: 24px; }
+    main { max-width: 1300px; margin: 0 auto; padding: 24px; }
     a { color: #1657b8; }
     img { max-width: 100%; height: auto; }
     .card { background: #fff; border: 1px solid #dce3eb; border-radius: 10px; padding: 16px; margin-top: 16px; }
     .card h2 { font-size: 1rem; margin: 0 0 8px; }
     .warn { background: #fdf2f1; border: 1px solid #f0c0bb; border-radius: 10px; padding: 12px 16px; }
+    .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+    @media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+    .sec { border: 1px solid #cfd8e3; border-left: 4px solid #0f8a7e; background: #f8faff; padding: 12px 16px; margin-bottom: 10px; overflow-x: auto; }
+    .sec.equation { border-left-color: #9a4a12; }
+    .sec.figure { border-left-color: #7a3fb5; }
+    .sec.table { border-left-color: #1657b8; }
+    .sec .body { white-space: pre-wrap; }
+    .tag { font: 600 12px ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; color: #9a4a12; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .sec table { border-collapse: collapse; }
+    .sec td, .sec th { border: 1px solid #b9c4d0; padding: 4px 10px; }
+    button { font: inherit; padding: 6px 12px; border: 1px solid #1657b8; border-radius: 6px; background: #fff; color: #1657b8; cursor: pointer; }
+    button.main { background: #1657b8; color: #fff; }
+    button.small { font-size: 12px; padding: 2px 8px; }
+    button:disabled { opacity: .5; cursor: default; }
     .pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; margin-top: 16px; }
   </style>
 </head>
@@ -19,14 +34,23 @@
 <main>
   <h1>{{ data.questions|length }} question{{ data.questions|length|pluralize }}</h1>
   <p><a href="{% url 'home' %}">Upload another PDF</a></p>
+  <p>{% csrf_token %}
+    <button class="main" id="all">Make Markdown for all</button>
+    <a id="zip" href="{% url 'markdown_zip' job %}" hidden>Download all (ZIP)</a>
+    <span id="status" role="status"></span>
+  </p>
   {% if data.missing %}
     <p class="warn">Not found: question {{ data.missing|join:", " }}. Check the question before each one; it may contain both.</p>
   {% endif %}
   {% for q in data.questions %}
-  <section class="card">
+  <section class="card" data-q="{{ q.number }}">
     <h2>Question {{ q.number }} · page {{ q.pages|join:", " }} ·
-      <a href="{% url 'extracted_file' job q.image %}" download="q{{ q.number }}.png">Download</a></h2>
-    <img src="{% url 'extracted_file' job q.image %}" alt="Question {{ q.number }}" loading="lazy">
+      <a href="{% url 'extracted_file' job q.image %}" download="q{{ q.number }}.png">Download image</a></h2>
+    <p><button class="read">Make Markdown</button> <button class="copy" hidden>Copy</button></p>
+    <div class="cols">
+      <div class="out"></div>
+      <img src="{% url 'extracted_file' job q.image %}" alt="Question {{ q.number }}" loading="lazy">
+    </div>
   </section>
   {% endfor %}
   <details class="card">
@@ -38,5 +62,133 @@
     </div>
   </details>
 </main>
+{{ done|json_script:"done" }}
+<script src="{% static 'katex/katex.min.js' %}"></script>
+<script>
+const base = location.pathname;  // /extracted/<job>/
+const token = document.querySelector('[name=csrfmiddlewaretoken]').value;
+const done = JSON.parse(document.getElementById('done').textContent);
+const progress = document.getElementById('status');
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+async function post(path, fields) {
+  const r = await fetch(base + path, {method: 'POST', headers: {'X-CSRFToken': token}, body: new URLSearchParams(fields)});
+  let data;
+  try { data = await r.json(); } catch { data = {}; }
+  if (!r.ok) throw new Error(data.error || 'Server error ' + r.status);
+  return data;
+}
+function math(parent, latex, display) {  // throws if the LaTeX cannot be displayed
+  const span = el('span');
+  katex.render(latex, span, {displayMode: display, throwOnError: true, trust: false, strict: 'ignore'});
+  parent.append(span);
+}
+function inline(parent, text) {
+  for (const part of text.split(/(\$\$[\s\S]+?\$\$|(?<!\\)\$[^$\n]+?(?<!\\)\$|\*\*[^*]+\*\*|\*[^*\n]+\*)/)) {
+    if (part.startsWith('$$') && part.length > 4) math(parent, part.slice(2, -2), true);
+    else if (part.startsWith('$') && part.length > 2) math(parent, part.slice(1, -1), false);
+    else if (part.startsWith('**') && part.length > 4) parent.append(el('strong', '', part.slice(2, -2)));
+    else if (/^\*[^*]+\*$/.test(part)) parent.append(el('em', '', part.slice(1, -1)));
+    else parent.append(part.replaceAll('\\$', '$'));
+  }
+}
+function table(parent, text) {
+  const t = el('table');
+  text.split('\n').filter(l => l.includes('|') && !/^[\s|:-]+$/.test(l)).forEach((l, i) => {
+    const tr = t.insertRow();
+    l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).forEach(c => {
+      const td = el(i ? 'td' : 'th');
+      inline(td, c.trim());
+      tr.append(td);
+    });
+  });
+  parent.append(t);
+}
+function show(card, data) {
+  const out = card.querySelector('.out');
+  out.replaceChildren();
+  if (data.warning) out.append(el('p', 'warn', 'Check this: ' + data.warning));
+  data.sections.forEach((s, i) => {
+    const box = el('div', 'sec ' + s.type), tag = el('div', 'tag');
+    tag.append(el('span', '', s.type));
+    if (s.type !== 'figure' && s.can_image) {
+      const b = el('button', 'small', s.as_image ? 'Use text' : 'Use image');
+      b.onclick = () => toggle(card, i, !s.as_image);
+      tag.append(b);
+    }
+    const body = el('div', 'body');
+    box.append(tag, body);
+    out.append(box);
+    if (s.as_image) {
+      const im = el('img');
+      im.alt = s.type;
+      im.src = base + 'final/' + s.image + '?' + Date.now();
+      body.append(im);
+      return;
+    }
+    try {
+      if (s.type === 'equation') math(body, s.content, true);
+      else if (s.type === 'table') table(body, s.content);
+      else inline(body, s.content);
+    } catch (e) {  // LaTeX that cannot be displayed is wrong: use its image
+      body.replaceChildren(s.content);
+      if (s.can_image) toggle(card, i, true);
+      else box.prepend(el('p', 'warn', 'This cannot be displayed. Read again.'));
+    }
+  });
+  card.markdown = data.markdown;
+  card.querySelector('.copy').hidden = false;
+  card.querySelector('.read').textContent = 'Read again';
+  document.getElementById('zip').hidden = false;
+}
+async function toggle(card, i, image) {
+  try { show(card, await post(`section/${card.dataset.q}/${i}/`, {image: image ? 1 : 0})); }
+  catch (e) { card.querySelector('.out').prepend(el('p', 'warn', e.message)); }
+}
+async function read(card, again) {
+  const b = card.querySelector('.read'), label = b.textContent;
+  b.disabled = true;
+  b.textContent = 'Reading…';
+  try {
+    show(card, await post(`read/${card.dataset.q}/`, {again: again ? 1 : 0}));
+    return true;
+  } catch (e) {
+    card.querySelector('.out').prepend(el('p', 'warn', e.message));
+    b.textContent = label;
+    return false;
+  } finally { b.disabled = false; }
+}
+const cards = [...document.querySelectorAll('[data-q]')];
+cards.forEach(card => {
+  card.querySelector('.read').onclick = () => read(card, card.markdown !== undefined);
+  card.querySelector('.copy').onclick = async e => {
+    await navigator.clipboard.writeText(card.markdown);
+    e.target.textContent = 'Copied';
+    setTimeout(() => e.target.textContent = 'Copy', 1500);
+  };
+  if (done[card.dataset.q]) show(card, done[card.dataset.q]);
+});
+document.getElementById('all').onclick = async e => {
+  const todo = cards.filter(c => c.markdown === undefined), total = todo.length;
+  let n = 0, failed = 0, stop = false;
+  e.target.disabled = true;
+  async function worker() {
+    while (todo.length && !stop) {
+      const ok = await read(todo.shift(), false);
+      if (ok) n++;
+      else if (++failed >= 3) stop = true;
+      progress.textContent = `${n} of ${total} done` + (failed ? `, ${failed} failed` : '');
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+  progress.textContent = `${n} of ${total} done` + (failed ? `, ${failed} failed` : '') + (stop ? ' (stopped after 3 failures)' : '');
+  e.target.disabled = false;
+};
+</script>
 </body>
 </html>

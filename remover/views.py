@@ -1,14 +1,17 @@
+import io
 import json
 import uuid
+import zipfile
 from pathlib import Path
 
 from django.conf import settings
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_http_methods
 
+from core import question_text
 from core.question_images import extract_questions
 
 from .forms import UploadForm
@@ -117,13 +120,72 @@ def extract(request, filename: str):
     return redirect("extracted", job=job)
 
 
+def _job(job: str) -> tuple[Path, dict]:
+    root = (Path(settings.MEDIA_ROOT) / "extracted").resolve()
+    folder = (root / job).resolve()
+    path = folder / "questions.json"
+    if folder.parent != root or not path.is_file():
+        raise Http404("Not found")
+    return folder, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _question_json(data: dict) -> dict:
+    sections = [
+        {k: s[k] for k in ("type", "content", "as_image", "can_image", "image")}
+        for s in data["sections"]
+    ]
+    return {"sections": sections, "markdown": data["markdown"], "warning": data["warning"]}
+
+
+def _answer(action) -> JsonResponse:
+    try:
+        return JsonResponse(_question_json(action()))
+    except question_text.ReadError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+
+
 @require_http_methods(["GET"])
 def extracted(request, job: str):
-    path = Path(settings.MEDIA_ROOT) / "extracted" / Path(job).name / "questions.json"
-    if not path.is_file():
-        raise Http404("Not found")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return render(request, "remover/extracted.html", {"job": job, "data": data})
+    folder, data = _job(job)
+    done = {}
+    for q in data["questions"]:
+        saved = question_text.load(folder, q["number"])
+        if saved:
+            done[q["number"]] = _question_json(saved)
+    return render(request, "remover/extracted.html", {"job": job, "data": data, "done": done})
+
+
+@require_http_methods(["POST"])
+def read_text(request, job: str, number: int):
+    """Make Markdown for one question (uses Gemini unless already saved)."""
+    folder, data = _job(job)
+    if number not in {q["number"] for q in data["questions"]}:
+        raise Http404("No such question")
+    again = request.POST.get("again") == "1"
+    return _answer(lambda: question_text.read_question(folder, number, again))
+
+
+@require_http_methods(["POST"])
+def section_image(request, job: str, number: int, index: int):
+    """Switch one section between text and an image."""
+    folder, _ = _job(job)
+    as_image = request.POST.get("image") == "1"
+    return _answer(lambda: question_text.set_image(folder, number, index, as_image))
+
+
+@require_http_methods(["GET"])
+def markdown_zip(request, job: str):
+    folder, _ = _job(job)
+    final = folder / "final"
+    files = [p for p in sorted(final.rglob("*")) if p.is_file()]
+    if not files:
+        raise Http404("Nothing read yet")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            z.write(p, p.relative_to(final).as_posix())
+    out.seek(0)
+    return FileResponse(out, as_attachment=True, filename=f"{folder.name}.zip")
 
 
 @require_http_methods(["GET"])
